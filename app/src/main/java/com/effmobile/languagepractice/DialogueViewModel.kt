@@ -7,12 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.effmobile.languagepractice.data.DialogueClient
 import com.effmobile.languagepractice.data.DialogueRequestException
 import com.effmobile.languagepractice.data.DialogueTurn
+import com.effmobile.languagepractice.data.ProxyAccess
 import com.effmobile.languagepractice.data.Session
 import com.effmobile.languagepractice.data.SessionRepository
-import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +34,7 @@ data class DialogueUiState(
 class DialogueViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = SessionRepository(application)
     private val client = DialogueClient()
-    private val tokenFile = File(application.noBackupFilesDir, "local-proxy-token")
+    private val proxyAccess = ProxyAccess(application)
     private val mutableState = MutableStateFlow(DialogueUiState())
     val state = mutableState.asStateFlow()
     private var token = ""
@@ -49,9 +48,7 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
         loading = viewModelScope.launch {
             try {
                 val turns = repository.loadTurns(session.id)
-                token = withContext(Dispatchers.IO) {
-                    if (tokenFile.isFile) tokenFile.readText().trim() else ""
-                }
+                token = proxyAccess.loadToken()
                 loadedSessionId = session.id
                 mutableState.update { it.copy(loading = false, turns = turns, tokenConfigured = token.isNotEmpty()) }
             } catch (_: IOException) {
@@ -72,15 +69,7 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
         mutableState.update { it.copy(busy = true, status = null) }
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    val temporary = File.createTempFile("proxy-token-", null, tokenFile.parentFile)
-                    try {
-                        temporary.writeText(candidate)
-                        if (!temporary.renameTo(tokenFile)) throw IOException("Cannot save proxy settings")
-                    } finally {
-                        temporary.delete()
-                    }
-                }
+                proxyAccess.saveToken(candidate)
                 token = candidate
                 mutableState.update { it.copy(tokenConfigured = true) }
             } catch (_: IOException) {

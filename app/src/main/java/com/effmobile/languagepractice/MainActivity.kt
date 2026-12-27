@@ -83,6 +83,8 @@ private val levels = listOf("A1", "A2", "B1", "B2", "C1", "C2")
 private fun PracticeApp(viewModel: SessionViewModel) {
     val navController = rememberNavController()
     val state by viewModel.state.collectAsState()
+    val application = LocalContext.current.applicationContext as Application
+    val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(application)
 
     Scaffold { contentPadding ->
         NavHost(
@@ -96,7 +98,11 @@ private fun PracticeApp(viewModel: SessionViewModel) {
                     navController.navigate("dialogue/$id") { launchSingleTop = true }
                     viewModel.sessionOpened()
                 }
-                StartScreen(state, viewModel, onHistory = { navController.navigate("history") })
+                StartScreen(
+                    state, viewModel,
+                    onHistory = { navController.navigate("history") },
+                    onErrors = { navController.navigate("personalErrors") },
+                )
             }
             composable("history") {
                 HistoryScreen(state, viewModel::loadSessions) { id ->
@@ -109,10 +115,8 @@ private fun PracticeApp(viewModel: SessionViewModel) {
             ) { entry ->
                 val session = state.sessions.find { it.id == entry.arguments?.getLong(SESSION_ID) }
                 if (session != null) {
-                    val application = LocalContext.current.applicationContext as Application
-                    val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(application)
                     val dialogue = ViewModelProvider(entry, factory)[DialogueViewModel::class.java]
-                    DialogueScreen(session, dialogue, onReview = { navController.navigate("review") })
+                    DialogueScreen(session, dialogue, onReview = { navController.navigate("review/${session.id}") })
                 } else {
                     PracticeScreen(R.string.dialogue) {
                         if (state.loading || state.loadFailed) {
@@ -123,17 +127,33 @@ private fun PracticeApp(viewModel: SessionViewModel) {
                     }
                 }
             }
-            composable("review") {
-                PracticeScreen(R.string.review) {
-                    Text(stringResource(R.string.review_placeholder))
+            composable(
+                "review/{$SESSION_ID}",
+                arguments = listOf(navArgument(SESSION_ID) { type = NavType.LongType }),
+            ) { entry ->
+                val session = state.sessions.find { it.id == entry.arguments?.getLong(SESSION_ID) }
+                if (session != null) {
+                    val review = ViewModelProvider(entry, factory)[ReviewViewModel::class.java]
+                    ReviewScreen(session, review) { navController.navigate("personalErrors") }
+                } else {
+                    PracticeScreen(R.string.review) {
+                        if (state.loading || state.loadFailed) LoadingStatus(state, viewModel::loadSessions)
+                        else Text(stringResource(R.string.session_missing))
+                    }
                 }
+            }
+            composable("personalErrors") { entry ->
+                val errors = ViewModelProvider(entry, factory)[PersonalErrorsViewModel::class.java]
+                PersonalErrorsScreen(errors)
             }
         }
     }
 }
 
 @Composable
-private fun StartScreen(state: SessionUiState, viewModel: SessionViewModel, onHistory: () -> Unit) {
+private fun StartScreen(
+    state: SessionUiState, viewModel: SessionViewModel, onHistory: () -> Unit, onErrors: () -> Unit,
+) {
     val settings = state.settings
     PracticeScreen(R.string.practice) {
         SessionPicker(R.string.session_language, settings.language, languages.keys, { optionLabel(languages, it) }) {
@@ -155,6 +175,9 @@ private fun StartScreen(state: SessionUiState, viewModel: SessionViewModel, onHi
         }
         OutlinedButton(onClick = onHistory, enabled = !state.saving && state.newSessionId == null) {
             Text(stringResource(R.string.history))
+        }
+        OutlinedButton(onClick = onErrors, enabled = !state.saving && state.newSessionId == null) {
+            Text(stringResource(R.string.personal_errors))
         }
     }
 }

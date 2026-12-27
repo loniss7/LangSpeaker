@@ -1,14 +1,12 @@
 package com.effmobile.languagepractice.data
 
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.callbackFlow
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -39,12 +37,13 @@ class DialogueClient {
             history.removeAt(0)
         }
         val request = Request.Builder()
-            .url("http://127.0.0.1:8787/v1/dialogue")
+            .url("$PROXY_URL/v1/dialogue")
             .header("Authorization", "Bearer $token")
             .header("Accept", "text/event-stream")
+            .header("Connection", "close")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        val call = http.newCall(request)
+        val call = proxyHttp.newCall(request)
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 close(e)
@@ -83,13 +82,6 @@ class DialogueClient {
             }
         })
         awaitClose { call.cancel() }
-    }
-
-    companion object {
-        private val http = OkHttpClient.Builder()
-            .readTimeout(100, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
     }
 }
 

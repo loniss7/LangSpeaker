@@ -13,7 +13,11 @@ data class Session(val id: Long, val createdAt: Long, val settings: SessionSetti
 
 data class DialogueTurn(val id: Long, val message: String, val answer: String? = null)
 
-class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.db", null, 2) {
+data class LearnerError(val turnId: Long, val original: String, val correction: String, val explanation: String)
+
+data class SessionReview(val errors: List<LearnerError>, val partial: Boolean)
+
+class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -27,11 +31,13 @@ class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.
             """.trimIndent(),
         )
         createDialogueTable(db)
+        createReviewTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "No migration from $oldVersion to $newVersion" }
-        createDialogueTable(db)
+        check(oldVersion in 1..2 && newVersion == 3) { "No migration from $oldVersion to $newVersion" }
+        if (oldVersion == 1) createDialogueTable(db)
+        createReviewTables(db)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -50,6 +56,112 @@ class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX dialogue_session ON dialogue_turns(session_id, id)")
+    }
+
+    private fun createReviewTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE session_reviews (
+                session_id INTEGER PRIMARY KEY REFERENCES sessions(id),
+                reviewed_at INTEGER NOT NULL,
+                partial INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE review_errors (
+                session_id INTEGER NOT NULL REFERENCES session_reviews(session_id),
+                turn_id INTEGER NOT NULL REFERENCES dialogue_turns(id),
+                original TEXT NOT NULL,
+                correction TEXT NOT NULL,
+                explanation TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (session_id, position)
+            )
+            """.trimIndent(),
+        )
+    }
+
+    suspend fun loadReview(sessionId: Long): SessionReview? = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            """
+            SELECT reviews.partial, errors.turn_id, errors.original, errors.correction, errors.explanation
+            FROM session_reviews AS reviews
+            LEFT JOIN review_errors AS errors USING (session_id)
+            WHERE reviews.session_id = ?
+            ORDER BY errors.position
+            """.trimIndent(),
+            arrayOf(sessionId.toString()),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return@withContext null
+            val partial = cursor.getInt(0) != 0
+            val errors = buildList {
+                do {
+                    if (!cursor.isNull(1)) {
+                        add(LearnerError(cursor.getLong(1), cursor.getString(2), cursor.getString(3), cursor.getString(4)))
+                    }
+                } while (cursor.moveToNext())
+            }
+            SessionReview(errors, partial)
+        }
+    }
+
+    suspend fun loadPersonalErrors(): List<LearnerError> = withContext(Dispatchers.IO) {
+        readableDatabase.readErrors(
+            """
+            SELECT errors.turn_id, errors.original, errors.correction, errors.explanation
+            FROM review_errors AS errors
+            JOIN session_reviews AS reviews USING (session_id)
+            ORDER BY reviews.reviewed_at DESC, reviews.session_id DESC, errors.position
+            """.trimIndent(),
+            null,
+        )
+    }
+
+    private fun SQLiteDatabase.readErrors(sql: String, args: Array<String>?): List<LearnerError> =
+        rawQuery(sql, args).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(LearnerError(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getString(3)))
+                }
+            }
+        }
+
+    suspend fun saveReview(sessionId: Long, review: SessionReview): SessionReview = withContext(Dispatchers.IO) {
+        val whitespace = Regex("\\s+")
+        val errors = review.errors.distinctBy {
+            it.original.trim().replace(whitespace, " ") to it.correction.trim().replace(whitespace, " ")
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val header = ContentValues().apply {
+                put("session_id", sessionId)
+                put("reviewed_at", System.currentTimeMillis())
+                put("partial", review.partial)
+            }
+            val sessionArgs = arrayOf(sessionId.toString())
+            if (db.update("session_reviews", header, "session_id = ?", sessionArgs) == 0) {
+                db.insertOrThrow("session_reviews", null, header)
+            }
+            db.delete("review_errors", "session_id = ?", sessionArgs)
+            errors.forEachIndexed { index, error ->
+                val values = ContentValues().apply {
+                    put("session_id", sessionId)
+                    put("turn_id", error.turnId)
+                    put("original", error.original)
+                    put("correction", error.correction)
+                    put("explanation", error.explanation)
+                    put("position", index)
+                }
+                db.insertOrThrow("review_errors", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        review.copy(errors = errors)
     }
 
     suspend fun loadTurns(sessionId: Long): List<DialogueTurn> = withContext(Dispatchers.IO) {
