@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Языковая практика</string>
+    <string name="practice">Языковая практика</string>
+    <string name="dialogue">Диалог</string>
+    <string name="review">Разбор ошибок</string>
+    <string name="dialogue_placeholder">Здесь будет диалог на выбранном языке.</string>
+    <string name="review_placeholder">Здесь появятся исправления и объяснения после разговора.</string>
+</resources>
