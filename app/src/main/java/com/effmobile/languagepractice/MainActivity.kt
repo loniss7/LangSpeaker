@@ -1,5 +1,6 @@
 package com.effmobile.languagepractice
 
+import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -32,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
@@ -106,17 +108,18 @@ private fun PracticeApp(viewModel: SessionViewModel) {
                 arguments = listOf(navArgument(SESSION_ID) { type = NavType.LongType }),
             ) { entry ->
                 val session = state.sessions.find { it.id == entry.arguments?.getLong(SESSION_ID) }
-                PracticeScreen(R.string.dialogue) {
-                    when {
-                        session != null -> {
-                            SessionDetails(session.settings)
-                            Text(stringResource(R.string.dialogue_placeholder))
-                            Button(onClick = { navController.navigate("review") }) {
-                                Text(stringResource(R.string.review))
-                            }
+                if (session != null) {
+                    val application = LocalContext.current.applicationContext as Application
+                    val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+                    val dialogue = ViewModelProvider(entry, factory)[DialogueViewModel::class.java]
+                    DialogueScreen(session, dialogue, onReview = { navController.navigate("review") })
+                } else {
+                    PracticeScreen(R.string.dialogue) {
+                        if (state.loading || state.loadFailed) {
+                            LoadingStatus(state, viewModel::loadSessions)
+                        } else {
+                            Text(stringResource(R.string.session_missing))
                         }
-                        state.loading || state.loadFailed -> LoadingStatus(state, viewModel::loadSessions)
-                        else -> Text(stringResource(R.string.session_missing))
                     }
                 }
             }
@@ -220,7 +223,7 @@ private fun LoadingStatus(state: SessionUiState, retry: () -> Unit) {
 }
 
 @Composable
-private fun SessionDetails(settings: SessionSettings) {
+internal fun SessionDetails(settings: SessionSettings) {
     Text(stringResource(R.string.session_field, stringResource(R.string.session_language), optionLabel(languages, settings.language)))
     Text(stringResource(R.string.session_field, stringResource(R.string.session_level), settings.level))
     Text(stringResource(R.string.session_field, stringResource(R.string.session_topic), optionLabel(topics, settings.topic)))

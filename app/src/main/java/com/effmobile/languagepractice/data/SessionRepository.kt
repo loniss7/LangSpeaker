@@ -11,7 +11,9 @@ data class SessionSettings(val language: String, val level: String, val topic: S
 
 data class Session(val id: Long, val createdAt: Long, val settings: SessionSettings)
 
-class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.db", null, 1) {
+data class DialogueTurn(val id: Long, val message: String, val answer: String? = null)
+
+class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -24,10 +26,59 @@ class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.
             )
             """.trimIndent(),
         )
+        createDialogueTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("No migration from $oldVersion to $newVersion")
+        check(oldVersion == 1 && newVersion == 2) { "No migration from $oldVersion to $newVersion" }
+        createDialogueTable(db)
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    private fun createDialogueTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE dialogue_turns (
+                id INTEGER PRIMARY KEY,
+                session_id INTEGER NOT NULL REFERENCES sessions(id),
+                message TEXT NOT NULL,
+                answer TEXT
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX dialogue_session ON dialogue_turns(session_id, id)")
+    }
+
+    suspend fun loadTurns(sessionId: Long): List<DialogueTurn> = withContext(Dispatchers.IO) {
+        readableDatabase.query(
+            "dialogue_turns", arrayOf("id", "message", "answer"),
+            "session_id = ?", arrayOf(sessionId.toString()), null, null, "id",
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(DialogueTurn(cursor.getLong(0), cursor.getString(1), cursor.getString(2)))
+                }
+            }
+        }
+    }
+
+    suspend fun addTurn(sessionId: Long, message: String): DialogueTurn = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("session_id", sessionId)
+            put("message", message)
+        }
+        DialogueTurn(writableDatabase.insertOrThrow("dialogue_turns", null, values), message)
+    }
+
+    suspend fun finishTurn(turnId: Long, answer: String) = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply { put("answer", answer) }
+        val updated = writableDatabase.update(
+            "dialogue_turns", values, "id = ? AND answer IS NULL", arrayOf(turnId.toString()),
+        )
+        if (updated != 1) throw android.database.sqlite.SQLiteException("Turn already completed or missing")
     }
 
     suspend fun create(settings: SessionSettings): Session = withContext(Dispatchers.IO) {
