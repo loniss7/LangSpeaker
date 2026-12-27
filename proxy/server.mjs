@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { buildReviewRequest, InvalidReviewError, languages, levels, parseReview } from './review.mjs';
 
-const languages = { en: 'English', de: 'German', es: 'Spanish', fr: 'French' };
 const topics = {
   introductions: 'introductions',
   travel: 'travel',
@@ -9,7 +9,6 @@ const topics = {
   shopping: 'shopping',
   work_study: 'work and study',
 };
-const levels = new Set(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
 const windowMs = 60_000;
 const bodyLimit = 64 * 1024;
 const contextLimit = 16 * 1024;
@@ -40,9 +39,9 @@ export function buildRequest({ language, level, topic, messages }) {
   return request;
 }
 
-async function* geminiStream(request, { apiKey, model, signal }) {
+async function geminiFetch(request, method, { apiKey, model, signal }) {
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:${method}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
@@ -54,6 +53,19 @@ async function* geminiStream(request, { apiKey, model, signal }) {
     await response.body?.cancel();
     throw Object.assign(new Error('Gemini HTTP error'), { status: response.status });
   }
+  return response;
+}
+
+async function geminiReview(request, options) {
+  const response = await geminiFetch(request, 'generateContent', options);
+  const result = await response.json();
+  const candidate = result.candidates?.[0];
+  if (candidate?.finishReason !== 'STOP') throw new InvalidReviewError('Incomplete Gemini review');
+  return (candidate.content?.parts ?? []).filter((part) => !part.thought).map((part) => part.text ?? '').join('');
+}
+
+async function* geminiStream(request, options) {
+  const response = await geminiFetch(request, 'streamGenerateContent?alt=sse', options);
   let buffer = '';
   let data = [];
   let finishReason;
@@ -89,7 +101,7 @@ async function readRequest(req) {
     }
     chunks.push(chunk);
   }
-  return buildRequest(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
 function sendJson(res, status, code, headers = {}) {
@@ -97,12 +109,13 @@ function sendJson(res, status, code, headers = {}) {
   res.end(JSON.stringify({ code }));
 }
 
-export function createProxy({ users, stream, now = Date.now }) {
+export function createProxy({ users, stream, review, now = Date.now }) {
   const byToken = new Map(users.map(([id, token]) => [token, id]));
   const attempts = new Map();
   const active = new Set();
   return createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/v1/dialogue') {
+    const isReview = req.url === '/v1/review';
+    if (req.method !== 'POST' || (isReview ? !review : req.url !== '/v1/dialogue')) {
       return sendJson(res, 404, 'not_found');
     }
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
@@ -110,7 +123,8 @@ export function createProxy({ users, stream, now = Date.now }) {
     if (user === undefined) return sendJson(res, 401, 'unauthorized');
     let request;
     try {
-      request = await readRequest(req);
+      const body = await readRequest(req);
+      request = isReview ? buildReviewRequest(body) : buildRequest(body);
     } catch (error) {
       return sendJson(res, error.status ?? 400, 'invalid_request');
     }
@@ -133,6 +147,15 @@ export function createProxy({ users, stream, now = Date.now }) {
       res.write(`event: ${name}\ndata: ${JSON.stringify(value)}\n\n`);
     }
     try {
+      if (isReview) {
+        const text = await review(request.request, controller.signal);
+        const errors = parseReview(text, request.learnerTurns);
+        if (!res.destroyed) {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          res.end(JSON.stringify({ errors, partial: request.partial }));
+        }
+        return;
+      }
       let receivedText = false;
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -147,7 +170,10 @@ export function createProxy({ users, stream, now = Date.now }) {
       event('done', {});
     } catch (error) {
       if (!res.destroyed) {
-        event('error', { code: error.status === 429 ? 'gemini_quota' : 'upstream_error' });
+        const code = error.status === 429 ? 'gemini_quota' :
+          error instanceof InvalidReviewError ? 'invalid_review' : 'upstream_error';
+        if (isReview) sendJson(res, error.status === 429 ? 429 : 502, code);
+        else event('error', { code });
       }
     } finally {
       clearTimeout(timeout);
@@ -181,6 +207,7 @@ function main() {
   const server = createProxy({
     users,
     stream: (request, signal) => geminiStream(request, { apiKey, model, signal }),
+    review: (request, signal) => geminiReview(request, { apiKey, model, signal }),
   });
   server.on('error', () => {
     console.error('Could not bind proxy to 127.0.0.1:8787');
