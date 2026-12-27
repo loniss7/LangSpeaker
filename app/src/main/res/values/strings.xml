@@ -5,4 +5,26 @@
     <string name="review">Разбор ошибок</string>
     <string name="dialogue_placeholder">Здесь будет диалог на выбранном языке.</string>
     <string name="review_placeholder">Здесь появятся исправления и объяснения после разговора.</string>
+    <string name="session_field">%1$s: %2$s</string>
+    <string name="session_language">Язык</string>
+    <string name="session_level">Уровень</string>
+    <string name="session_topic">Тема</string>
+    <string name="session_start">Начать сессию</string>
+    <string name="session_saving">Сохранение…</string>
+    <string name="session_save_error">Не удалось сохранить сессию. Попробуйте начать её снова.</string>
+    <string name="session_missing">Сессия не найдена.</string>
+    <string name="sessions_loading">Загрузка сессий…</string>
+    <string name="sessions_load_error">Не удалось загрузить сохранённые сессии.</string>
+    <string name="retry">Повторить</string>
+    <string name="history">История</string>
+    <string name="history_empty">Сохранённых сессий пока нет. Вернитесь на стартовый экран и начните сессию.</string>
+    <string name="language_english">Английский</string>
+    <string name="language_german">Немецкий</string>
+    <string name="language_spanish">Испанский</string>
+    <string name="language_french">Французский</string>
+    <string name="topic_introductions">Знакомство</string>
+    <string name="topic_travel">Путешествия</string>
+    <string name="topic_dining">Кафе и ресторан</string>
+    <string name="topic_shopping">Покупки</string>
+    <string name="topic_work_study">Работа и учёба</string>
 </resources>
