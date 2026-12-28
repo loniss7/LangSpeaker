@@ -66,7 +66,9 @@ internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onRe
             item {
                 Column {
                     SessionDetails(session.settings)
-                    TextButton(onClick = onReview, enabled = !state.busy) { Text(stringResource(R.string.review)) }
+                    TextButton(onClick = onReview, enabled = !state.busy) {
+                        Text(stringResource(R.string.dialogue_finish_review))
+                    }
                 }
             }
             items(state.turns, key = { it.id }) { turn ->

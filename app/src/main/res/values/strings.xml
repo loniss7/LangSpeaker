@@ -36,6 +36,14 @@
     <string name="dialogue_hint_error">Не удалось получить подсказку.</string>
     <string name="dialogue_hint_use">Подставить</string>
     <string name="close">Закрыть</string>
+    <string name="dialogue_finish_review">Завершить сессию и разобрать</string>
+    <string name="summary_title">Сводка прогресса</string>
+    <string name="summary_turns">Ваших реплик: %1$d (ответов ИИ: %2$d)</string>
+    <string name="summary_words">Написано слов: %1$d</string>
+    <string name="summary_errors">Найдено ошибок в разборе: %1$d</string>
+    <string name="summary_no_errors">Ошибок не найдено — отличный результат!</string>
+    <string name="summary_not_reviewed">Разбор ещё не выполнен</string>
+    <string name="summary_total_sessions">Всего сессий практики: %1$d</string>
     <string name="review_loading">Загрузка разбора…</string>
     <string name="review_no_messages">Отправьте хотя бы одну реплику, чтобы запросить разбор.</string>
     <string name="review_request">Запросить разбор</string>

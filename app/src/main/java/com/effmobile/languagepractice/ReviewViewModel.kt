@@ -12,6 +12,8 @@ import com.effmobile.languagepractice.data.ReviewClient
 import com.effmobile.languagepractice.data.Session
 import com.effmobile.languagepractice.data.SessionRepository
 import com.effmobile.languagepractice.data.SessionReview
+import com.effmobile.languagepractice.data.SessionSummary
+import com.effmobile.languagepractice.data.SessionSummaryCalculator
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +25,7 @@ data class ReviewUiState(
     val loaded: Boolean = false,
     val canGenerate: Boolean = false,
     val review: SessionReview? = null,
+    val summary: SessionSummary? = null,
     val failure: Int? = null,
 )
 
@@ -40,8 +43,13 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val saved = repository.loadReview(session.id)
                 val turns = repository.loadTurns(session.id)
+                val sessions = repository.load()
                 mutableState.value = ReviewUiState(
-                    loading = false, loaded = true, canGenerate = turns.isNotEmpty(), review = saved,
+                    loading = false,
+                    loaded = true,
+                    canGenerate = turns.isNotEmpty(),
+                    review = saved,
+                    summary = SessionSummaryCalculator.compute(turns, saved, sessions.size),
                 )
             } catch (_: SQLiteException) {
                 mutableState.update { it.copy(loading = false, failure = R.string.review_storage_error) }
@@ -60,7 +68,13 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
                 val turns = repository.loadTurns(session.id)
                 val result = client.review(session.settings, turns, token)
                 val saved = repository.saveReview(session.id, result)
-                mutableState.update { it.copy(review = saved) }
+                val sessions = repository.load()
+                mutableState.update {
+                    it.copy(
+                        review = saved,
+                        summary = SessionSummaryCalculator.compute(turns, saved, sessions.size),
+                    )
+                }
             } catch (_: InvalidReviewException) {
                 fail(R.string.review_invalid)
             } catch (error: DialogueRequestException) {

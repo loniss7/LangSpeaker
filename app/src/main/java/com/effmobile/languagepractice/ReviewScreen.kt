@@ -21,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.effmobile.languagepractice.data.LearnerError
 import com.effmobile.languagepractice.data.Session
+import com.effmobile.languagepractice.data.SessionSummary
 
 @Composable
 internal fun ReviewScreen(session: Session, viewModel: ReviewViewModel, openErrors: () -> Unit) {
@@ -30,12 +31,18 @@ internal fun ReviewScreen(session: Session, viewModel: ReviewViewModel, openErro
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        state.summary?.let { summary ->
+            item { SummaryCard(summary) }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.review), style = MaterialTheme.typography.headlineSmall)
                 SessionDetails(session.settings)
                 OutlinedButton(onClick = openErrors) { Text(stringResource(R.string.personal_errors)) }
             }
+        }
+        state.summary?.let { summary ->
+            item { SummaryCard(summary) }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -78,6 +85,25 @@ internal fun PersonalErrorsScreen(viewModel: PersonalErrorsViewModel) {
             }
             state.errors.isEmpty() -> item { Text(stringResource(R.string.personal_errors_empty)) }
             else -> items(state.errors) { ErrorCard(it) }
+        }
+    }
+}
+
+@Composable
+private fun SummaryCard(summary: SessionSummary) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.summary_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.summary_turns, summary.learnerTurns, summary.completedTurns))
+            Text(stringResource(R.string.summary_words, summary.wordsWritten))
+            Text(
+                when (summary.errorCount) {
+                    null -> stringResource(R.string.summary_not_reviewed)
+                    0 -> stringResource(R.string.summary_no_errors)
+                    else -> stringResource(R.string.summary_errors, summary.errorCount)
+                },
+            )
+            Text(stringResource(R.string.summary_total_sessions, summary.totalSessions))
         }
     }
 }
