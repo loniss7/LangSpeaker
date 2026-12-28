@@ -31,9 +31,6 @@ internal fun ReviewScreen(session: Session, viewModel: ReviewViewModel, openErro
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        state.summary?.let { summary ->
-            item { SummaryCard(summary) }
-        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.review), style = MaterialTheme.typography.headlineSmall)

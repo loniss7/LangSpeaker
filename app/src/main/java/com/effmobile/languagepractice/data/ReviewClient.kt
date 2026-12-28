@@ -72,6 +72,7 @@ internal class ReviewClient {
         return Request.Builder()
             .url("$PROXY_URL/v1/review")
             .header("Authorization", "Bearer $token")
+            .header("Connection", "close")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
     }

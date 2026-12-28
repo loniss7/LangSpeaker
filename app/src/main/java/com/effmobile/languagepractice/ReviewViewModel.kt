@@ -2,6 +2,7 @@ package com.effmobile.languagepractice
 
 import android.app.Application
 import android.database.sqlite.SQLiteException
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.effmobile.languagepractice.data.DialogueRequestException
@@ -75,9 +76,11 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
                         summary = SessionSummaryCalculator.compute(turns, saved, sessions.size),
                     )
                 }
-            } catch (_: InvalidReviewException) {
+            } catch (e: InvalidReviewException) {
+                Log.e("ReviewViewModel", "InvalidReviewException: ${e.message}")
                 fail(R.string.review_invalid)
             } catch (error: DialogueRequestException) {
+                Log.e("ReviewViewModel", "DialogueRequestException: status=${error.status}")
                 val status = when (error.status) {
                     401 -> R.string.review_proxy_token_required
                     409 -> R.string.dialogue_proxy_busy
@@ -85,9 +88,11 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
                     else -> R.string.review_connection_error
                 }
                 fail(status)
-            } catch (_: IOException) {
+            } catch (e: IOException) {
+                Log.e("ReviewViewModel", "IOException: ${e.javaClass.simpleName}: ${e.message}")
                 fail(R.string.review_connection_error)
-            } catch (_: SQLiteException) {
+            } catch (e: SQLiteException) {
+                Log.e("ReviewViewModel", "SQLiteException: ${e.message}")
                 fail(R.string.review_storage_error)
             } finally {
                 mutableState.update { it.copy(loading = false) }

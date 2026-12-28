@@ -179,6 +179,7 @@ export function createProxy({ users, stream, review, now = Date.now }) {
       if (!receivedText) throw new Error('Empty model response');
       event('done', {});
     } catch (error) {
+      console.error(`[proxy] ${req.url} failed:`, error.status ?? error.message);
       if (!res.destroyed) {
         const code = error.status === 429 ? 'gemini_quota' :
           error instanceof InvalidReviewError ? 'invalid_review' : 'upstream_error';
