@@ -2,7 +2,8 @@ package com.effmobile.languagepractice
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -11,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -26,11 +28,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.effmobile.languagepractice.data.OfflineQueuePolicy
 import com.effmobile.languagepractice.data.Session
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onReview: () -> Unit) {
     val state by viewModel.state.collectAsState()
@@ -70,12 +79,31 @@ internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onRe
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
-                    turn.answer?.let { Message(R.string.dialogue_model, it) }
+                    turn.answer?.let { answer ->
+                        TranslatableModelMessage(
+                            text = answer,
+                            onTranslateWord = { word -> viewModel.translate(session.settings.language, word, answer) },
+                            onTranslateAll = { viewModel.translate(session.settings.language, answer, "") },
+                        )
+                    }
                 }
             }
             if (state.partial.isNotEmpty()) {
                 item { Message(R.string.dialogue_model, state.partial) }
             }
+        }
+        state.translation?.let { translation ->
+            TranslationCard(translation, onDismiss = viewModel::dismissTranslation)
+        }
+        state.hint?.let { hint ->
+            HintCard(
+                hint = hint,
+                onUse = {
+                    draft = it
+                    viewModel.dismissHint()
+                },
+                onDismiss = viewModel::dismissHint,
+            )
         }
         if (!state.isOnline) {
             Text(
@@ -107,7 +135,10 @@ internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onRe
                     enabled = !state.busy,
                     maxLines = 3,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     when {
                         state.canStop -> Button(onClick = viewModel::stop) {
                             Text(stringResource(R.string.dialogue_stop))
@@ -120,6 +151,10 @@ internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onRe
                                     draft = ""
                                 },
                             ) { Text(stringResource(R.string.dialogue_send)) }
+                            OutlinedButton(
+                                enabled = state.hint?.loading != true,
+                                onClick = { viewModel.requestHint(session) },
+                            ) { Text(stringResource(R.string.dialogue_hint)) }
                             if (OfflineQueuePolicy.hasRetryableTurn(state.turns)) {
                                 OutlinedButton(onClick = { viewModel.retry(session) }) {
                                     Text(stringResource(R.string.retry))
@@ -159,5 +194,85 @@ private fun Message(author: Int, text: String) {
     Column {
         Text(stringResource(author), style = MaterialTheme.typography.labelLarge)
         Text(text)
+    }
+}
+
+private val wordRegex = Regex("[\\p{L}\\p{M}''-]+")
+
+@Composable
+private fun TranslatableModelMessage(
+    text: String,
+    onTranslateWord: (String) -> Unit,
+    onTranslateAll: () -> Unit,
+) {
+    val linkStyle = TextLinkStyles(
+        style = SpanStyle(textDecoration = TextDecoration.Underline),
+    )
+    val annotated = remember(text) {
+        buildAnnotatedString {
+            var last = 0
+            for (match in wordRegex.findAll(text)) {
+                if (match.range.first > last) {
+                    append(text.substring(last, match.range.first))
+                }
+                val word = match.value
+                withLink(LinkAnnotation.Clickable(tag = word, styles = linkStyle) { onTranslateWord(word) }) {
+                    append(word)
+                }
+                last = match.range.last + 1
+            }
+            if (last < text.length) append(text.substring(last))
+        }
+    }
+    Column {
+        Text(stringResource(R.string.dialogue_model), style = MaterialTheme.typography.labelLarge)
+        Text(annotated)
+        TextButton(onClick = onTranslateAll) {
+            Text(stringResource(R.string.dialogue_translate_all))
+        }
+    }
+}
+
+@Composable
+private fun TranslationCard(state: TranslationUiState, onDismiss: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                stringResource(R.string.dialogue_translation_title, state.source),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            when {
+                state.loading -> Text(stringResource(R.string.dialogue_translating))
+                state.error != null -> Text(stringResource(state.error))
+                state.translated != null -> Text(state.translated)
+            }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HintCard(hint: HintUiState, onUse: (String) -> Unit, onDismiss: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.dialogue_hint_title), style = MaterialTheme.typography.labelLarge)
+            when {
+                hint.loading -> Text(stringResource(R.string.dialogue_hint_loading))
+                hint.error != null -> Text(stringResource(hint.error))
+                hint.suggestion != null -> {
+                    Text(hint.suggestion.text)
+                    Text(hint.suggestion.translation, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                hint.suggestion?.let { suggestion ->
+                    Button(onClick = { onUse(suggestion.text) }) {
+                        Text(stringResource(R.string.dialogue_hint_use))
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+            }
+        }
     }
 }

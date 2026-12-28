@@ -4,12 +4,14 @@ import android.app.Application
 import android.database.sqlite.SQLiteException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.effmobile.languagepractice.data.AssistClient
 import com.effmobile.languagepractice.data.DialogueClient
 import com.effmobile.languagepractice.data.DialogueRequestException
 import com.effmobile.languagepractice.data.DialogueTurn
 import com.effmobile.languagepractice.data.NetworkMonitor
 import com.effmobile.languagepractice.data.OfflineQueuePolicy
 import com.effmobile.languagepractice.data.ProxyAccess
+import com.effmobile.languagepractice.data.ReplyHint
 import com.effmobile.languagepractice.data.Session
 import com.effmobile.languagepractice.data.SessionRepository
 import java.io.IOException
@@ -22,6 +24,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class TranslationUiState(
+    val source: String,
+    val translated: String? = null,
+    val loading: Boolean = false,
+    val error: Int? = null,
+)
+
+data class HintUiState(
+    val suggestion: ReplyHint? = null,
+    val loading: Boolean = false,
+    val error: Int? = null,
+)
+
 data class DialogueUiState(
     val turns: List<DialogueTurn> = emptyList(),
     val loading: Boolean = true,
@@ -32,11 +47,14 @@ data class DialogueUiState(
     val canStop: Boolean = false,
     val partial: String = "",
     val status: Int? = null,
+    val translation: TranslationUiState? = null,
+    val hint: HintUiState? = null,
 )
 
 class DialogueViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = SessionRepository(application)
     private val client = DialogueClient()
+    private val assistClient = AssistClient()
     private val proxyAccess = ProxyAccess(application)
     private val networkMonitor = NetworkMonitor(application)
     private val mutableState = MutableStateFlow(DialogueUiState(isOnline = networkMonitor.isOnline.value))
@@ -45,6 +63,8 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
     private var loadedSession: Session? = null
     private var generation: Job? = null
     private var loading: Job? = null
+    private var translationJob: Job? = null
+    private var hintJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -139,6 +159,90 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
 
     fun stop() {
         if (mutableState.value.canStop) generation?.cancel()
+    }
+
+    fun translate(language: String, text: String, context: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val current = mutableState.value
+        if (!current.tokenConfigured) {
+            mutableState.update {
+                it.copy(translation = TranslationUiState(clean, error = R.string.review_proxy_token_required))
+            }
+            return
+        }
+        if (!current.isOnline) {
+            mutableState.update {
+                it.copy(translation = TranslationUiState(clean, error = R.string.dialogue_translate_offline))
+            }
+            return
+        }
+        translationJob?.cancel()
+        mutableState.update { it.copy(translation = TranslationUiState(clean, loading = true)) }
+        translationJob = viewModelScope.launch {
+            try {
+                val translated = assistClient.translate(language, clean, context, token)
+                mutableState.update {
+                    it.copy(translation = TranslationUiState(clean, translated = translated))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: DialogueRequestException) {
+                val msg = when (error.status) {
+                    401 -> R.string.dialogue_unauthorized
+                    409 -> R.string.dialogue_proxy_busy
+                    429 -> R.string.dialogue_rate_limit
+                    else -> R.string.dialogue_translate_error
+                }
+                mutableState.update { it.copy(translation = TranslationUiState(clean, error = msg)) }
+            } catch (_: Exception) {
+                mutableState.update {
+                    it.copy(translation = TranslationUiState(clean, error = R.string.dialogue_translate_error))
+                }
+            }
+        }
+    }
+
+    fun dismissTranslation() {
+        translationJob?.cancel()
+        mutableState.update { it.copy(translation = null) }
+    }
+
+    fun requestHint(session: Session) {
+        val current = mutableState.value
+        if (!current.tokenConfigured) {
+            mutableState.update { it.copy(hint = HintUiState(error = R.string.review_proxy_token_required)) }
+            return
+        }
+        if (!current.isOnline) {
+            mutableState.update { it.copy(hint = HintUiState(error = R.string.dialogue_hint_offline)) }
+            return
+        }
+        hintJob?.cancel()
+        mutableState.update { it.copy(hint = HintUiState(loading = true)) }
+        hintJob = viewModelScope.launch {
+            try {
+                val suggestion = assistClient.hint(session.settings, current.turns, token)
+                mutableState.update { it.copy(hint = HintUiState(suggestion = suggestion)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: DialogueRequestException) {
+                val msg = when (error.status) {
+                    401 -> R.string.dialogue_unauthorized
+                    409 -> R.string.dialogue_proxy_busy
+                    429 -> R.string.dialogue_rate_limit
+                    else -> R.string.dialogue_hint_error
+                }
+                mutableState.update { it.copy(hint = HintUiState(error = msg)) }
+            } catch (_: Exception) {
+                mutableState.update { it.copy(hint = HintUiState(error = R.string.dialogue_hint_error)) }
+            }
+        }
+    }
+
+    fun dismissHint() {
+        hintJob?.cancel()
+        mutableState.update { it.copy(hint = null) }
     }
 
     private fun enqueueOffline(session: Session, message: String) {

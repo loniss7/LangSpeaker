@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { buildReviewRequest, InvalidReviewError, languages, levels, parseReview } from './review.mjs';
+import { buildHintRequest, buildTranslateRequest, parseHint, parseTranslation } from './assist.mjs';
 
 const topics = {
   introductions: 'introductions',
@@ -115,7 +116,10 @@ export function createProxy({ users, stream, review, now = Date.now }) {
   const active = new Set();
   return createServer(async (req, res) => {
     const isReview = req.url === '/v1/review';
-    if (req.method !== 'POST' || (isReview ? !review : req.url !== '/v1/dialogue')) {
+    const isTranslate = req.url === '/v1/translate';
+    const isHint = req.url === '/v1/hint';
+    const isJsonRoute = isReview || isTranslate || isHint;
+    if (req.method !== 'POST' || (isJsonRoute ? !review : req.url !== '/v1/dialogue')) {
       return sendJson(res, 404, 'not_found');
     }
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
@@ -124,7 +128,10 @@ export function createProxy({ users, stream, review, now = Date.now }) {
     let request;
     try {
       const body = await readRequest(req);
-      request = isReview ? buildReviewRequest(body) : buildRequest(body);
+      request = isReview ? buildReviewRequest(body) :
+        isTranslate ? buildTranslateRequest(body) :
+        isHint ? buildHintRequest(body) :
+        buildRequest(body);
     } catch (error) {
       return sendJson(res, error.status ?? 400, 'invalid_request');
     }
@@ -147,12 +154,15 @@ export function createProxy({ users, stream, review, now = Date.now }) {
       res.write(`event: ${name}\ndata: ${JSON.stringify(value)}\n\n`);
     }
     try {
-      if (isReview) {
-        const text = await review(request.request, controller.signal);
-        const errors = parseReview(text, request.learnerTurns);
+      if (isJsonRoute) {
+        const geminiReq = isReview ? request.request : request;
+        const text = await review(geminiReq, controller.signal);
+        const payload = isReview ? { errors: parseReview(text, request.learnerTurns), partial: request.partial } :
+          isTranslate ? parseTranslation(text) :
+          parseHint(text);
         if (!res.destroyed) {
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(JSON.stringify({ errors, partial: request.partial }));
+          res.end(JSON.stringify(payload));
         }
         return;
       }
@@ -172,7 +182,7 @@ export function createProxy({ users, stream, review, now = Date.now }) {
       if (!res.destroyed) {
         const code = error.status === 429 ? 'gemini_quota' :
           error instanceof InvalidReviewError ? 'invalid_review' : 'upstream_error';
-        if (isReview) sendJson(res, error.status === 429 ? 429 : 502, code);
+        if (isJsonRoute) sendJson(res, error.status === 429 ? 429 : 502, code);
         else event('error', { code });
       }
     } finally {
