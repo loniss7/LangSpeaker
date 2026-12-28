@@ -21,6 +21,9 @@
     <string name="dialogue_proxy_busy">Предыдущий запрос ещё завершается. Повторите попытку через несколько секунд.</string>
     <string name="dialogue_rate_limit">Достигнут лимит запросов. Подождите и повторите попытку.</string>
     <string name="dialogue_invalid_token">Проверьте токен прокси и попробуйте ещё раз.</string>
+    <string name="dialogue_offline_banner">Нет подключения к сети. Новые сообщения будут поставлены в очередь.</string>
+    <string name="dialogue_queued">Сообщение поставлено в очередь и отправится при подключении к сети.</string>
+    <string name="dialogue_turn_queued">В очереди на отправку</string>
     <string name="review_loading">Загрузка разбора…</string>
     <string name="review_no_messages">Отправьте хотя бы одну реплику, чтобы запросить разбор.</string>
     <string name="review_request">Запросить разбор</string>

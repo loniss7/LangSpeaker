@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.effmobile.languagepractice.data.OfflineQueuePolicy
 import com.effmobile.languagepractice.data.Session
 
 @Composable
@@ -62,12 +63,26 @@ internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onRe
             items(state.turns, key = { it.id }) { turn ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Message(R.string.dialogue_user, turn.message)
+                    if (turn.queued && turn.answer == null) {
+                        Text(
+                            stringResource(R.string.dialogue_turn_queued),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
                     turn.answer?.let { Message(R.string.dialogue_model, it) }
                 }
             }
             if (state.partial.isNotEmpty()) {
                 item { Message(R.string.dialogue_model, state.partial) }
             }
+        }
+        if (!state.isOnline) {
+            Text(
+                stringResource(R.string.dialogue_offline_banner),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
         }
         state.status?.let { Text(stringResource(it)) }
         when {
@@ -105,7 +120,7 @@ internal fun DialogueScreen(session: Session, viewModel: DialogueViewModel, onRe
                                     draft = ""
                                 },
                             ) { Text(stringResource(R.string.dialogue_send)) }
-                            if (state.turns.lastOrNull()?.let { it.answer == null } == true) {
+                            if (OfflineQueuePolicy.hasRetryableTurn(state.turns)) {
                                 OutlinedButton(onClick = { viewModel.retry(session) }) {
                                     Text(stringResource(R.string.retry))
                                 }

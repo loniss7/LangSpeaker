@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.effmobile.languagepractice.data.DialogueClient
 import com.effmobile.languagepractice.data.DialogueRequestException
 import com.effmobile.languagepractice.data.DialogueTurn
+import com.effmobile.languagepractice.data.NetworkMonitor
+import com.effmobile.languagepractice.data.OfflineQueuePolicy
 import com.effmobile.languagepractice.data.ProxyAccess
 import com.effmobile.languagepractice.data.Session
 import com.effmobile.languagepractice.data.SessionRepository
@@ -25,6 +27,7 @@ data class DialogueUiState(
     val loading: Boolean = true,
     val loadFailed: Boolean = false,
     val tokenConfigured: Boolean = false,
+    val isOnline: Boolean = true,
     val busy: Boolean = false,
     val canStop: Boolean = false,
     val partial: String = "",
@@ -35,22 +38,50 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
     private val repository = SessionRepository(application)
     private val client = DialogueClient()
     private val proxyAccess = ProxyAccess(application)
-    private val mutableState = MutableStateFlow(DialogueUiState())
+    private val networkMonitor = NetworkMonitor(application)
+    private val mutableState = MutableStateFlow(DialogueUiState(isOnline = networkMonitor.isOnline.value))
     val state = mutableState.asStateFlow()
     private var token = ""
-    private var loadedSessionId: Long? = null
+    private var loadedSession: Session? = null
     private var generation: Job? = null
     private var loading: Job? = null
 
+    init {
+        viewModelScope.launch {
+            networkMonitor.isOnline.collect { online ->
+                mutableState.update { it.copy(isOnline = online) }
+                if (online) {
+                    loadedSession?.let { drainQueue(it) }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        networkMonitor.close()
+    }
+
     fun load(session: Session) {
-        if (loadedSessionId == session.id || loading?.isActive == true) return
+        if (loadedSession?.id == session.id || loading?.isActive == true) return
         mutableState.update { it.copy(loading = true, loadFailed = false) }
         loading = viewModelScope.launch {
             try {
                 val turns = repository.loadTurns(session.id)
                 token = proxyAccess.loadToken()
-                loadedSessionId = session.id
-                mutableState.update { it.copy(loading = false, turns = turns, tokenConfigured = token.isNotEmpty()) }
+                loadedSession = session
+                val hasQueued = OfflineQueuePolicy.nextQueuedTurn(turns) != null
+                mutableState.update {
+                    it.copy(
+                        loading = false,
+                        turns = turns,
+                        tokenConfigured = token.isNotEmpty(),
+                        status = if (hasQueued && !it.isOnline) R.string.dialogue_queued else null,
+                    )
+                }
+                if (networkMonitor.isOnline.value && token.isNotEmpty() && hasQueued) {
+                    drainQueue(session)
+                }
             } catch (_: IOException) {
                 mutableState.update { it.copy(loading = false, loadFailed = true) }
             } catch (_: SQLiteException) {
@@ -72,6 +103,9 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
                 proxyAccess.saveToken(candidate)
                 token = candidate
                 mutableState.update { it.copy(tokenConfigured = true) }
+                if (networkMonitor.isOnline.value) {
+                    loadedSession?.let { drainQueue(it) }
+                }
             } catch (_: IOException) {
                 mutableState.update { it.copy(status = R.string.dialogue_storage_error) }
             } finally {
@@ -83,12 +117,23 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
     fun send(session: Session, draft: String) {
         val message = draft.trim()
         if (message.isEmpty() || message.length > 2000) return
-        generate(session, message)
+        val current = mutableState.value
+        if (current.busy || current.loading || current.loadFailed || !current.tokenConfigured) return
+        if (OfflineQueuePolicy.shouldQueueOnSend(current.isOnline)) {
+            enqueueOffline(session, message)
+        } else {
+            generate(session, message = message, targetTurnId = null)
+        }
     }
 
     fun retry(session: Session) {
-        if (mutableState.value.turns.lastOrNull()?.answer == null && mutableState.value.turns.isNotEmpty()) {
-            generate(session, message = null)
+        val last = mutableState.value.turns.lastOrNull() ?: return
+        if (last.answer == null) {
+            if (OfflineQueuePolicy.shouldQueueOnSend(mutableState.value.isOnline)) {
+                markTurnQueued(last.id)
+            } else {
+                generate(session, message = null, targetTurnId = last.id)
+            }
         }
     }
 
@@ -96,35 +141,101 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
         if (mutableState.value.canStop) generation?.cancel()
     }
 
-    private fun generate(session: Session, message: String?) {
+    private fun enqueueOffline(session: Session, message: String) {
+        mutableState.update { it.copy(busy = true, status = null) }
+        viewModelScope.launch {
+            try {
+                val turn = repository.addTurn(session.id, message, queued = true)
+                mutableState.update {
+                    it.copy(turns = it.turns + turn, status = R.string.dialogue_queued)
+                }
+            } catch (_: SQLiteException) {
+                mutableState.update { it.copy(status = R.string.dialogue_storage_error) }
+            } finally {
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private fun markTurnQueued(turnId: Long) {
+        viewModelScope.launch {
+            try {
+                repository.markQueued(turnId, true)
+                mutableState.update { state ->
+                    state.copy(
+                        turns = state.turns.map { if (it.id == turnId) it.copy(queued = true) else it },
+                        status = R.string.dialogue_queued,
+                    )
+                }
+            } catch (_: SQLiteException) {
+                mutableState.update { it.copy(status = R.string.dialogue_storage_error) }
+            }
+        }
+    }
+
+    private fun drainQueue(session: Session) {
+        val current = mutableState.value
+        if (current.busy || current.loading || current.loadFailed || !current.tokenConfigured || !current.isOnline) return
+        val next = OfflineQueuePolicy.nextQueuedTurn(current.turns) ?: return
+        generate(session, message = null, targetTurnId = next.id)
+    }
+
+    private fun generate(session: Session, message: String?, targetTurnId: Long?) {
         val current = mutableState.value
         if (current.busy || current.loading || current.loadFailed || !current.tokenConfigured) return
         mutableState.update { it.copy(busy = true, partial = "", status = null) }
         generation = viewModelScope.launch {
+            var activeTurnId = targetTurnId
+            var completed = false
             try {
                 val turns = if (message == null) current.turns else {
-                    val turn = repository.addTurn(session.id, message)
-                    (current.turns + turn).also { turns ->
-                        mutableState.update { it.copy(turns = turns) }
+                    val turn = repository.addTurn(session.id, message, queued = false)
+                    activeTurnId = turn.id
+                    (current.turns + turn).also { updated ->
+                        mutableState.update { it.copy(turns = updated) }
                     }
                 }
+                val resolvedTurnId = activeTurnId ?: turns.last().id
+                val contextTurns = OfflineQueuePolicy.buildContextTurns(turns, resolvedTurnId)
+                if (contextTurns.isEmpty()) return@launch
+
                 mutableState.update { it.copy(canStop = true, status = R.string.dialogue_generating) }
                 val answer = StringBuilder()
-                client.stream(session.settings, turns, token).collect { delta ->
+                client.stream(session.settings, contextTurns, token).collect { delta ->
                     answer.append(delta)
                     mutableState.update { it.copy(partial = answer.toString()) }
                 }
                 if (answer.isBlank()) throw IOException("Empty model response")
                 mutableState.update { it.copy(canStop = false) }
-                val finished = turns.last().copy(answer = answer.toString())
+                val finishedAnswer = answer.toString()
                 withContext(NonCancellable) {
-                    repository.finishTurn(finished.id, checkNotNull(finished.answer))
-                    mutableState.update {
-                        it.copy(turns = turns.dropLast(1) + finished, partial = "", status = null)
+                    repository.finishTurn(resolvedTurnId, finishedAnswer)
+                    mutableState.update { state ->
+                        state.copy(
+                            turns = state.turns.map {
+                                if (it.id == resolvedTurnId) it.copy(answer = finishedAnswer, queued = false) else it
+                            },
+                            partial = "",
+                            status = null,
+                        )
                     }
                 }
+                completed = true
             } catch (cancelled: CancellationException) {
-                mutableState.update { it.copy(status = R.string.dialogue_stopped) }
+                val id = activeTurnId
+                if (id != null) {
+                    withContext(NonCancellable) {
+                        runCatching { repository.markQueued(id, false) }
+                        mutableState.update { state ->
+                            state.copy(
+                                turns = state.turns.map { if (it.id == id) it.copy(queued = false) else it },
+                                status = R.string.dialogue_stopped,
+                            )
+                        }
+                    }
+                } else {
+                    mutableState.update { it.copy(status = R.string.dialogue_stopped) }
+                }
                 throw cancelled
             } catch (error: DialogueRequestException) {
                 val status = when (error.status) {
@@ -137,9 +248,25 @@ class DialogueViewModel(application: Application) : AndroidViewModel(application
             } catch (_: SQLiteException) {
                 mutableState.update { it.copy(status = R.string.dialogue_storage_error) }
             } catch (_: Exception) {
-                mutableState.update { it.copy(status = R.string.dialogue_connection_error) }
+                val id = activeTurnId
+                if (!networkMonitor.isOnline.value && id != null) {
+                    withContext(NonCancellable) {
+                        runCatching { repository.markQueued(id, true) }
+                        mutableState.update { state ->
+                            state.copy(
+                                turns = state.turns.map { if (it.id == id) it.copy(queued = true) else it },
+                                status = R.string.dialogue_queued,
+                            )
+                        }
+                    }
+                } else {
+                    mutableState.update { it.copy(status = R.string.dialogue_connection_error) }
+                }
             } finally {
                 mutableState.update { it.copy(busy = false, canStop = false, partial = "") }
+            }
+            if (completed && networkMonitor.isOnline.value) {
+                drainQueue(session)
             }
         }
     }

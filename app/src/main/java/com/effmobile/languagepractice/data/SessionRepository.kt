@@ -11,13 +11,18 @@ data class SessionSettings(val language: String, val level: String, val topic: S
 
 data class Session(val id: Long, val createdAt: Long, val settings: SessionSettings)
 
-data class DialogueTurn(val id: Long, val message: String, val answer: String? = null)
+data class DialogueTurn(
+    val id: Long,
+    val message: String,
+    val answer: String? = null,
+    val queued: Boolean = false,
+)
 
 data class LearnerError(val turnId: Long, val original: String, val correction: String, val explanation: String)
 
 data class SessionReview(val errors: List<LearnerError>, val partial: Boolean)
 
-class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.db", null, 3) {
+class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -35,9 +40,14 @@ class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..2 && newVersion == 3) { "No migration from $oldVersion to $newVersion" }
-        if (oldVersion == 1) createDialogueTable(db)
-        createReviewTables(db)
+        check(oldVersion in 1..3 && newVersion == 4) { "No migration from $oldVersion to $newVersion" }
+        if (oldVersion == 1) {
+            createDialogueTable(db)
+            createReviewTables(db)
+        } else {
+            if (oldVersion == 2) createReviewTables(db)
+            db.execSQL("ALTER TABLE dialogue_turns ADD COLUMN queued INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -51,7 +61,8 @@ class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.
                 id INTEGER PRIMARY KEY,
                 session_id INTEGER NOT NULL REFERENCES sessions(id),
                 message TEXT NOT NULL,
-                answer TEXT
+                answer TEXT,
+                queued INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -166,27 +177,45 @@ class SessionRepository(context: Context) : SQLiteOpenHelper(context, "sessions.
 
     suspend fun loadTurns(sessionId: Long): List<DialogueTurn> = withContext(Dispatchers.IO) {
         readableDatabase.query(
-            "dialogue_turns", arrayOf("id", "message", "answer"),
+            "dialogue_turns", arrayOf("id", "message", "answer", "queued"),
             "session_id = ?", arrayOf(sessionId.toString()), null, null, "id",
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    add(DialogueTurn(cursor.getLong(0), cursor.getString(1), cursor.getString(2)))
+                    add(
+                        DialogueTurn(
+                            id = cursor.getLong(0),
+                            message = cursor.getString(1),
+                            answer = cursor.getString(2),
+                            queued = cursor.getInt(3) != 0,
+                        ),
+                    )
                 }
             }
         }
     }
 
-    suspend fun addTurn(sessionId: Long, message: String): DialogueTurn = withContext(Dispatchers.IO) {
+    suspend fun addTurn(sessionId: Long, message: String, queued: Boolean = false): DialogueTurn = withContext(Dispatchers.IO) {
         val values = ContentValues().apply {
             put("session_id", sessionId)
             put("message", message)
+            put("queued", if (queued) 1 else 0)
         }
-        DialogueTurn(writableDatabase.insertOrThrow("dialogue_turns", null, values), message)
+        DialogueTurn(writableDatabase.insertOrThrow("dialogue_turns", null, values), message, queued = queued)
+    }
+
+    suspend fun markQueued(turnId: Long, queued: Boolean) = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply { put("queued", if (queued) 1 else 0) }
+        writableDatabase.update(
+            "dialogue_turns", values, "id = ? AND answer IS NULL", arrayOf(turnId.toString()),
+        )
     }
 
     suspend fun finishTurn(turnId: Long, answer: String) = withContext(Dispatchers.IO) {
-        val values = ContentValues().apply { put("answer", answer) }
+        val values = ContentValues().apply {
+            put("answer", answer)
+            put("queued", 0)
+        }
         val updated = writableDatabase.update(
             "dialogue_turns", values, "id = ? AND answer IS NULL", arrayOf(turnId.toString()),
         )
